@@ -117,3 +117,146 @@ func consume(in <-chan []Event) {
 	}
 	log.Printf("готово, всего батчей: %d", n)
 }
+
+func normalizeWeb(ctx context.Context, web <-chan WebEvent) <-chan Event {
+
+	out := make(chan Event)
+
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case w, ok := <-web:
+				if ok {
+					out <- Event{
+						Source: "web",
+						UserID: w.SessionID,
+						Action: w.URL,
+						At:     time.Unix(w.TS, 0),
+					}
+				} else {
+					return
+				}
+			}
+		}
+	}()
+
+	return out
+}
+
+func normalizeApp(ctx context.Context, app <-chan AppEvent) <-chan Event {
+	out := make(chan Event)
+
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case a, ok := <-app:
+				if ok {
+					out <- Event{
+						Source: "app",
+						UserID: a.DeviceID,
+						Action: a.Screen,
+						At:     a.EventTime,
+					}
+				} else {
+					return
+				}
+			}
+
+		}
+	}()
+
+	return out
+}
+
+func merge(ctx context.Context, app <-chan Event, web <-chan Event) <-chan Event {
+	out := make(chan Event)
+
+	go func() {
+		defer close(out)
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case a, ok := <-app:
+				if ok {
+					out <- a
+				} else {
+					app = nil
+					if web == nil {
+						return
+					}
+				}
+			case w, ok := <-web:
+				if ok {
+					out <- w
+				} else {
+					web = nil
+					if app == nil {
+						return
+					}
+				}
+
+			}
+
+		}
+	}()
+	return out
+}
+
+func batch(in <-chan Event, size int, timeout time.Duration) chan []Event {
+	out := make(chan []Event)
+	s := make([]Event, 0, size)
+	go func() {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		defer close(out)
+		for {
+			select {
+			case e, ok := <-in:
+				if !ok {
+					if len(s) > 0 {
+						out <- s
+					}
+					return
+				}
+				s = append(s, e)
+				if len(s) == size {
+					out <- s
+					s = make([]Event, 0, size)
+					timer.Reset(timeout)
+				}
+			case <-timer.C:
+				if len(s) > 0 {
+					out <- s
+					s = make([]Event, 0, size)
+				}
+				timer.Reset(timeout)
+			}
+		}
+	}()
+	return out
+}
+
+func RunPipeline(ctx context.Context, web <-chan WebEvent, app <-chan AppEvent, size int, duration time.Duration) <-chan []Event {
+	appEvent := normalizeApp(ctx, app)
+	webEvent := normalizeWeb(ctx, web)
+	mergeEvent := merge(ctx, appEvent, webEvent)
+	batches := batch(mergeEvent, size, duration)
+	return batches
+}
+
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	app := genApp(ctx, time.Second)
+	web := genWeb(ctx, time.Second)
+	b := RunPipeline(ctx, web, app, 2, time.Hour)
+	consume(b)
+}

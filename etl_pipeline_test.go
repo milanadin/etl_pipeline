@@ -110,7 +110,8 @@ func TestMerge_AllEventsArriveAndChannelCloses(t *testing.T) {
 func TestMerge_CancelStopsAndCloses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c1 := make(chan Event) // никто не пишет и не закрывает
-	out := merge(ctx, c1)
+	c2 := make(chan Event) // никто не пишет и не закрывает
+	out := merge(ctx, c1, c2)
 
 	cancel()
 
