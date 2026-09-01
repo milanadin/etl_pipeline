@@ -221,8 +221,8 @@ func batch(ctx context.Context, in <-chan Event, size int, timeout time.Duration
 	out := make(chan []Event)
 	s := make([]Event, 0, size)
 	go func() {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
+		ticker := time.NewTicker(timeout)
+		defer ticker.Stop()
 		defer close(out)
 		for {
 			select {
@@ -245,9 +245,9 @@ func batch(ctx context.Context, in <-chan Event, size int, timeout time.Duration
 						return
 					}
 					s = make([]Event, 0, size)
-					timer.Reset(timeout)
+					ticker.Reset(timeout)
 				}
-			case <-timer.C:
+			case <-ticker.C:
 				if len(s) > 0 {
 					select {
 					case out <- s:
@@ -256,7 +256,6 @@ func batch(ctx context.Context, in <-chan Event, size int, timeout time.Duration
 					}
 					s = make([]Event, 0, size)
 				}
-				timer.Reset(timeout)
 			case <-ctx.Done():
 				return
 			}
