@@ -12,6 +12,7 @@ import (
 	"log"
 	"math/rand"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -130,11 +131,15 @@ func normalizeWeb(ctx context.Context, web <-chan WebEvent) <-chan Event {
 				return
 			case w, ok := <-web:
 				if ok {
-					out <- Event{
+					select {
+					case out <- Event{
 						Source: "web",
 						UserID: w.SessionID,
 						Action: w.URL,
 						At:     time.Unix(w.TS, 0),
+					}:
+					case <-ctx.Done():
+						return
 					}
 				} else {
 					return
@@ -157,11 +162,15 @@ func normalizeApp(ctx context.Context, app <-chan AppEvent) <-chan Event {
 				return
 			case a, ok := <-app:
 				if ok {
-					out <- Event{
+					select {
+					case out <- Event{
 						Source: "app",
 						UserID: a.DeviceID,
 						Action: a.Screen,
 						At:     a.EventTime,
+					}:
+					case <-ctx.Done():
+						return
 					}
 				} else {
 					return
@@ -174,43 +183,41 @@ func normalizeApp(ctx context.Context, app <-chan AppEvent) <-chan Event {
 	return out
 }
 
-func merge(ctx context.Context, app <-chan Event, web <-chan Event) <-chan Event {
+func merge(ctx context.Context, inputChannels ...<-chan Event) <-chan Event {
 	out := make(chan Event)
+	var wg sync.WaitGroup
+	for _, ch := range inputChannels {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case e, ok := <-ch:
+					if ok {
+						select {
+						case out <- e:
+						case <-ctx.Done():
+							return
 
-	go func() {
-		defer close(out)
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case a, ok := <-app:
-				if ok {
-					out <- a
-				} else {
-					app = nil
-					if web == nil {
+						}
+					} else {
 						return
 					}
 				}
-			case w, ok := <-web:
-				if ok {
-					out <- w
-				} else {
-					web = nil
-					if app == nil {
-						return
-					}
-				}
-
 			}
-
-		}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(out)
 	}()
+
 	return out
 }
 
-func batch(in <-chan Event, size int, timeout time.Duration) chan []Event {
+func batch(ctx context.Context, in <-chan Event, size int, timeout time.Duration) <-chan []Event {
 	out := make(chan []Event)
 	s := make([]Event, 0, size)
 	go func() {
@@ -222,22 +229,36 @@ func batch(in <-chan Event, size int, timeout time.Duration) chan []Event {
 			case e, ok := <-in:
 				if !ok {
 					if len(s) > 0 {
-						out <- s
+						select {
+						case out <- s:
+						case <-ctx.Done():
+							return
+						}
 					}
 					return
 				}
 				s = append(s, e)
 				if len(s) == size {
-					out <- s
+					select {
+					case out <- s:
+					case <-ctx.Done():
+						return
+					}
 					s = make([]Event, 0, size)
 					timer.Reset(timeout)
 				}
 			case <-timer.C:
 				if len(s) > 0 {
-					out <- s
+					select {
+					case out <- s:
+					case <-ctx.Done():
+						return
+					}
 					s = make([]Event, 0, size)
 				}
 				timer.Reset(timeout)
+			case <-ctx.Done():
+				return
 			}
 		}
 	}()
@@ -248,12 +269,12 @@ func RunPipeline(ctx context.Context, web <-chan WebEvent, app <-chan AppEvent, 
 	appEvent := normalizeApp(ctx, app)
 	webEvent := normalizeWeb(ctx, web)
 	mergeEvent := merge(ctx, appEvent, webEvent)
-	batches := batch(mergeEvent, size, duration)
+	batches := batch(ctx, mergeEvent, size, duration)
 	return batches
 }
 
 func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	app := genApp(ctx, time.Second)
 	web := genWeb(ctx, time.Second)
