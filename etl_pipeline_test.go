@@ -110,7 +110,8 @@ func TestMerge_AllEventsArriveAndChannelCloses(t *testing.T) {
 func TestMerge_CancelStopsAndCloses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c1 := make(chan Event) // никто не пишет и не закрывает
-	out := merge(ctx, c1)
+	c2 := make(chan Event) // никто не пишет и не закрывает
+	out := merge(ctx, c1, c2)
 
 	cancel()
 
@@ -129,7 +130,7 @@ func TestMerge_CancelStopsAndCloses(t *testing.T) {
 func TestBatch_FlushBySize(t *testing.T) {
 	in := make(chan Event)
 	// Таймаут заведомо большой — флашить может только размер.
-	out := batch(in, 3, time.Hour)
+	out := batch(context.Background(), in, 3, time.Hour)
 
 	go func() {
 		for i := 0; i < 7; i++ {
@@ -157,7 +158,7 @@ func TestBatch_FlushBySize(t *testing.T) {
 func TestBatch_FlushByTimeout(t *testing.T) {
 	in := make(chan Event)
 	// Размер заведомо большой — флашить может только таймаут.
-	out := batch(in, 100, 40*time.Millisecond)
+	out := batch(context.Background(), in, 100, 40*time.Millisecond)
 
 	go func() {
 		in <- Event{UserID: "a"}
@@ -182,7 +183,7 @@ func TestBatch_FlushByTimeout(t *testing.T) {
 
 func TestBatch_FlushesRemainderOnClose(t *testing.T) {
 	in := make(chan Event)
-	out := batch(in, 10, time.Hour) // ни размер, ни таймаут не сработают
+	out := batch(context.Background(), in, 10, time.Hour) // ни размер, ни таймаут не сработают
 
 	go func() {
 		for i := 0; i < 4; i++ {
